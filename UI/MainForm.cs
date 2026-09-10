@@ -285,6 +285,70 @@ namespace TextNarrator
 		}
 
 		/// <summary>
+		/// Handles File -> Open menu click.
+		/// </summary>
+		private void menuFileOpen_Click(object? sender, EventArgs e)
+		{
+			using OpenFileDialog dialog = new OpenFileDialog();
+			dialog.Filter = "Text files (*.txt)|*.txt|All files (*.*)|*.*";
+			if (dialog.ShowDialog(this) == DialogResult.OK)
+			{
+				LoadTextFile(dialog.FileName);
+			}
+		}
+
+		/// <summary>
+		/// Handles File -> Exit menu click.
+		/// </summary>
+		private void menuFileExit_Click(object? sender, EventArgs e)
+		{
+			Close();
+		}
+
+		/// <summary>
+		/// Accepts file drops over the text box.
+		/// </summary>
+		private void richTextBox_DragEnter(object? sender, DragEventArgs e)
+		{
+			if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+			{
+				e.Effect = DragDropEffects.Copy;
+			}
+			else
+			{
+				e.Effect = DragDropEffects.None;
+			}
+		}
+
+		/// <summary>
+		/// Loads the first dropped file into the text box.
+		/// </summary>
+		private void richTextBox_DragDrop(object? sender, DragEventArgs e)
+		{
+			string[]? files = e.Data?.GetData(DataFormats.FileDrop) as string[];
+			if (files != null && files.Length > 0)
+			{
+				LoadTextFile(files[0]);
+			}
+		}
+
+		/// <summary>
+		/// Stops playback and replaces the text box content with the file content.
+		/// </summary>
+		private void LoadTextFile(string path)
+		{
+			try
+			{
+				_playbackController.Stop();
+				richTextBox.Text = File.ReadAllText(path);
+			}
+			catch (Exception ex)
+			{
+				MessageBox.Show($"Error loading file: {ex.Message}", "Open Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			}
+		}
+
+		/// <summary>
 		/// Handles stop button click.
 		/// </summary>
 		private void btnStop_Click(object? sender, EventArgs e)

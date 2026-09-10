@@ -73,16 +73,24 @@ namespace TextNarrator
 			btnPlay = new Button();
 			comboVoices = new ComboBox();
 			labelVoice = new Label();
+			menuStrip = new MenuStrip();
+			menuFile = new ToolStripMenuItem();
+			menuFileOpen = new ToolStripMenuItem();
+			menuFileExit = new ToolStripMenuItem();
 			panelControls.SuspendLayout();
+			menuStrip.SuspendLayout();
 			SuspendLayout();
 			// 
 			// richTextBox
 			// 
+			richTextBox.AllowDrop = true;
 			richTextBox.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+			richTextBox.DragDrop += richTextBox_DragDrop;
+			richTextBox.DragEnter += richTextBox_DragEnter;
 			richTextBox.Font = new Font("Georgia", 12F, FontStyle.Regular, GraphicsUnit.Point, 0);
-			richTextBox.Location = new Point(12, 12);
+			richTextBox.Location = new Point(12, 36);
 			richTextBox.Name = "richTextBox";
-			richTextBox.Size = new Size(776, 365);
+			richTextBox.Size = new Size(776, 341);
 			richTextBox.TabIndex = 0;
 			richTextBox.Text = "";
 			// 
@@ -165,6 +173,36 @@ namespace TextNarrator
 			labelVoice.TabIndex = 0;
 			labelVoice.Text = "Voice:";
 			// 
+			// menuStrip
+			// 
+			menuStrip.Items.AddRange(new ToolStripItem[] { menuFile });
+			menuStrip.Location = new Point(0, 0);
+			menuStrip.Name = "menuStrip";
+			menuStrip.Size = new Size(800, 24);
+			menuStrip.TabIndex = 2;
+			// 
+			// menuFile
+			// 
+			menuFile.DropDownItems.AddRange(new ToolStripItem[] { menuFileOpen, menuFileExit });
+			menuFile.Name = "menuFile";
+			menuFile.Size = new Size(37, 20);
+			menuFile.Text = "&File";
+			// 
+			// menuFileOpen
+			// 
+			menuFileOpen.Name = "menuFileOpen";
+			menuFileOpen.ShortcutKeys = Keys.Control | Keys.O;
+			menuFileOpen.Size = new Size(146, 22);
+			menuFileOpen.Text = "&Open...";
+			menuFileOpen.Click += menuFileOpen_Click;
+			// 
+			// menuFileExit
+			// 
+			menuFileExit.Name = "menuFileExit";
+			menuFileExit.Size = new Size(146, 22);
+			menuFileExit.Text = "E&xit";
+			menuFileExit.Click += menuFileExit_Click;
+			// 
 			// MainForm
 			// 
 			AutoScaleDimensions = new SizeF(7F, 15F);
@@ -172,13 +210,18 @@ namespace TextNarrator
 			ClientSize = new Size(800, 450);
 			Controls.Add(panelControls);
 			Controls.Add(richTextBox);
+			Controls.Add(menuStrip);
 			Icon = (Icon)resources.GetObject("$this.Icon");
+			MainMenuStrip = menuStrip;
 			Name = "MainForm";
 			StartPosition = FormStartPosition.CenterScreen;
 			Text = "Text Narrator";
 			panelControls.ResumeLayout(false);
 			panelControls.PerformLayout();
+			menuStrip.ResumeLayout(false);
+			menuStrip.PerformLayout();
 			ResumeLayout(false);
+			PerformLayout();
 		}
 
 		#endregion
@@ -191,5 +234,9 @@ namespace TextNarrator
 		private System.Windows.Forms.Button btnPlay;
 		private System.Windows.Forms.ComboBox comboVoices;
 		private System.Windows.Forms.Label labelVoice;
+		private System.Windows.Forms.MenuStrip menuStrip;
+		private System.Windows.Forms.ToolStripMenuItem menuFile;
+		private System.Windows.Forms.ToolStripMenuItem menuFileOpen;
+		private System.Windows.Forms.ToolStripMenuItem menuFileExit;
 	}
 }
