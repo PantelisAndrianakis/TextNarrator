@@ -16,9 +16,19 @@ namespace TextNarrator
 		private readonly SystemSpeechEngine _systemSpeechEngine;
 		private readonly WinRtSpeechEngine _winRtSpeechEngine;
 		private PiperSpeechEngine? _piperSpeechEngine; // Created on-demand due to async initialization.
+		private readonly ChatterboxInstallation _chatterboxInstallation = new ChatterboxInstallation();
+		private readonly ChatterboxCudaInstallation _cudaInstallation = new ChatterboxCudaInstallation();
+		private ChatterboxSpeechEngine? _chatterboxSpeechEngine;
 
 		// Current state.
 		private ISpeechEngine _currentEngine;
+		private string? _selectedVoice;
+		private string? _voiceBeforeChatterbox;
+		private ISpeechEngine? _engineBeforeChatterbox;
+		private bool _restoringVoice;
+		private bool _closingSpeech;
+		private bool _offeredCuda;
+		private string _playbackTitle = "TextNarrator";
 
 		public MainForm()
 		{
@@ -27,7 +37,7 @@ namespace TextNarrator
 			// Initialize components.
 			_voiceManager = new VoiceManager();
 			_highlightManager = new HighlightManager(richTextBox, this);
-			_playbackController = new PlaybackController(this, _highlightManager, title => Text = title);
+			_playbackController = new PlaybackController(this, _highlightManager, SetPlaybackTitle);
 
 			// Initialize speech engines.
 			_systemSpeechEngine = new SystemSpeechEngine();
@@ -76,28 +86,26 @@ namespace TextNarrator
 					comboVoices.Items.Add(voice.DisplayName);
 				}
 
-				if (comboVoices.Items.Count > 0)
+				string? preferredVoice = _voiceManager.FindPreferredVoice("Piper: Alan", "Piper: Semaine", "Zira", "James");
+				if (preferredVoice == null)
 				{
-					// Try to select preferred voice (Piper voices first, then fallback).
-					string? preferredVoice = _voiceManager.FindPreferredVoice("Piper: Alan", "Piper: Semaine", "Zira", "James");
-
-					if (preferredVoice != null)
+					foreach (VoiceInfo voice in voices)
 					{
-						int index = comboVoices.Items.IndexOf(preferredVoice);
-						if (index >= 0)
+						if (voice.EngineType == SpeechEngineType.WinRT || voice.EngineType == SpeechEngineType.SystemSpeech || (voice.PiperModelKey != null && PiperInstallation.IsReady(voice.PiperModelKey)))
 						{
-							comboVoices.SelectedIndex = index;
+							preferredVoice = voice.DisplayName;
+							break;
 						}
 					}
-					else
-					{
-						// Select first voice.
-						comboVoices.SelectedIndex = 0;
-					}
+				}
+
+				if (preferredVoice == null)
+				{
+					MessageBox.Show("No text-to-speech voices are installed. Select a voice to set it up.", "Voice Not Found", MessageBoxButtons.OK, MessageBoxIcon.Information);
 				}
 				else
 				{
-					MessageBox.Show("No text-to-speech voices found on this system.", "Voice Not Found", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+					comboVoices.SelectedItem = preferredVoice;
 				}
 			}
 			catch (Exception ex)
@@ -138,7 +146,7 @@ namespace TextNarrator
 		/// </summary>
 		private async void ComboVoices_SelectedIndexChanged(object? sender, EventArgs e)
 		{
-			if (comboVoices.SelectedIndex < 0 || comboVoices.SelectedItem == null)
+			if (_closingSpeech || _restoringVoice || comboVoices.SelectedIndex < 0 || comboVoices.SelectedItem == null)
 			{
 				return;
 			}
@@ -159,43 +167,128 @@ namespace TextNarrator
 
 			try
 			{
-				// Show loading cursor for Piper voices (first time initialization).
-				if (voiceInfo.EngineType == SpeechEngineType.Piper && _piperSpeechEngine == null)
+				bool selectingChatterbox = voiceInfo.EngineType == SpeechEngineType.Chatterbox;
+				if (selectingChatterbox)
 				{
-					Cursor = Cursors.WaitCursor;
-					comboVoices.Enabled = false;
-					Text = "TextNarrator - Downloading voice model...";
+					if (!EnsureChatterboxInstalled())
+					{
+						RestoreVoiceSelection();
+						return;
+					}
+
+					if (!_offeredCuda && !_cudaInstallation.IsInstalled && ChatterboxCudaInstallation.HasNvidiaDriver())
+					{
+						_offeredCuda = true;
+						bool hasConfiguredCuda = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TEXTNARRATOR_CUDA_BIN"));
+						hasConfiguredCuda |= File.Exists(Path.Combine(ChatterboxCudaInstallation.ChatterboxDirectory, "chatterbox-cuda-path.txt"));
+						hasConfiguredCuda |= File.Exists(Path.Combine(AppContext.BaseDirectory, "chatterbox-cuda-path.txt"));
+						if (!hasConfiguredCuda)
+						{
+							OfferCudaDownload();
+						}
+					}
 				}
 
-				// Create appropriate engine based on voice type.
-				ISpeechEngine newEngine = await CreateEngineForVoiceAsync(voiceInfo);
+				string voiceKey = voiceInfo.PiperModelKey ?? selectedVoice;
+				if (voiceInfo.EngineType == SpeechEngineType.Piper && !EnsurePiperInstalled(voiceKey, selectedVoice))
+				{
+					RestoreVoiceSelection();
+					return;
+				}
 
-				// Select voice in the engine.
-				newEngine.SelectVoice(voiceInfo.PiperModelKey ?? selectedVoice);
+				ISpeechEngine newEngine = CreateEngineForVoice(voiceInfo);
+				newEngine.SelectVoice(voiceKey);
 
-				// Update current engine.
+				bool resume = _playbackController.State.IsPlaying;
+				if (selectingChatterbox && _currentEngine != newEngine)
+				{
+					_voiceBeforeChatterbox = _selectedVoice;
+					_engineBeforeChatterbox = _currentEngine;
+				}
+
+				ChatterboxSpeechEngine? previousChatterbox = _currentEngine as ChatterboxSpeechEngine;
+				bool pauseBeforeSwitch = selectingChatterbox || previousChatterbox != null || _currentEngine is PiperSpeechEngine || newEngine is PiperSpeechEngine;
+				if (resume && pauseBeforeSwitch)
+				{
+					_playbackController.Pause();
+				}
+
+				// Commit the selection before waiting for the old worker, since Play uses this engine.
 				_currentEngine = newEngine;
-				_playbackController.SetSpeechEngine(_currentEngine);
+				_selectedVoice = selectedVoice;
+				_playbackController.SetSpeechEngine(newEngine);
+				if (newEngine is PiperSpeechEngine piper)
+				{
+					_piperSpeechEngine?.Dispose();
+					_piperSpeechEngine = piper;
+				}
+				if (newEngine is ChatterboxSpeechEngine chatterbox)
+				{
+					chatterbox.StartPreparing();
+				}
+
+				if (previousChatterbox != null && previousChatterbox != newEngine)
+				{
+					comboVoices.Enabled = false;
+					await previousChatterbox.ReleaseAsync();
+					if (_closingSpeech || IsDisposed)
+					{
+						return;
+					}
+				}
 
 				// Restore UI state.
-				Text = "TextNarrator";
+				if (_currentEngine is ChatterboxSpeechEngine && !_playbackController.State.IsStopped)
+				{
+					RefreshWindowTitle();
+				}
+				else
+				{
+					SetPlaybackTitle("TextNarrator");
+				}
 				Cursor = Cursors.Default;
 				comboVoices.Enabled = true;
 
 				// If currently playing, pause and resume with new voice.
-				if (_playbackController.State.IsPlaying)
+				if (resume)
 				{
-					_playbackController.Pause();
+					if (!pauseBeforeSwitch)
+					{
+						_playbackController.Pause();
+					}
+
 					await Task.Delay(200);
-					await _playbackController.PlayAsync(richTextBox.Text ?? string.Empty);
+					if (!_closingSpeech && !IsDisposed && _currentEngine == newEngine && _playbackController.State.IsPaused)
+					{
+						await _playbackController.PlayAsync(richTextBox.Text ?? string.Empty);
+					}
 				}
 			}
 			catch (Exception ex)
 			{
+				if (IsDisposed)
+				{
+					return;
+				}
+
 				// Restore UI state.
-				Text = "TextNarrator";
+				if (_currentEngine is ChatterboxSpeechEngine && !_playbackController.State.IsStopped)
+				{
+					RefreshWindowTitle();
+				}
+				else
+				{
+					SetPlaybackTitle("TextNarrator");
+				}
 				Cursor = Cursors.Default;
 				comboVoices.Enabled = true;
+
+				if (voiceInfo.EngineType is SpeechEngineType.Chatterbox or SpeechEngineType.Piper || _currentEngine is ChatterboxSpeechEngine || _selectedVoice == selectedVoice)
+				{
+					RestoreVoiceSelection();
+					MessageBox.Show(this, ex.Message, "Voice Selection Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+					return;
+				}
 
 				MessageBox.Show($"Error selecting voice '{selectedVoice}': {ex.Message}\n\nFalling back to previous voice.", "Voice Selection Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
@@ -208,31 +301,261 @@ namespace TextNarrator
 		/// <summary>
 		/// Creates the appropriate speech engine based on voice type.
 		/// </summary>
-		private async Task<ISpeechEngine> CreateEngineForVoiceAsync(VoiceInfo voiceInfo)
+		private ISpeechEngine CreateEngineForVoice(VoiceInfo voiceInfo)
 		{
 			switch (voiceInfo.EngineType)
 			{
 				case SpeechEngineType.Piper:
-					// Create Piper engine on first use.
-					if (_piperSpeechEngine == null)
-					{
-						_piperSpeechEngine = new PiperSpeechEngine();
-						await _piperSpeechEngine.InitializeAsync(voiceInfo.PiperModelKey);
-					}
-					else
-					{
-						// Engine already exists, SelectVoice will handle model switching.
-						// (The SelectVoice method in PiperSpeechEngine re-initializes with new model).
-					}
-					return _piperSpeechEngine;
+					return new PiperSpeechEngine();
 
 				case SpeechEngineType.WinRT:
 					return _winRtSpeechEngine;
+
+				case SpeechEngineType.Chatterbox:
+				{
+					if (_chatterboxSpeechEngine == null)
+					{
+						_chatterboxSpeechEngine = new ChatterboxSpeechEngine(_chatterboxInstallation);
+						_chatterboxSpeechEngine.TitleStatusChanged += ChatterboxTitleStatusChanged;
+					}
+
+					return _chatterboxSpeechEngine;
+				}
 
 				case SpeechEngineType.SystemSpeech:
 				default:
 					return _systemSpeechEngine;
 			}
+		}
+
+		private void SetPlaybackTitle(string title)
+		{
+			_playbackTitle = title;
+			RefreshWindowTitle();
+		}
+
+		private void ChatterboxTitleStatusChanged()
+		{
+			if (!IsHandleCreated)
+			{
+				return;
+			}
+
+			try
+			{
+				BeginInvoke(() =>
+				{
+					if (Equals(comboVoices.SelectedItem, _selectedVoice))
+					{
+						RefreshWindowTitle();
+					}
+				});
+			}
+			catch (InvalidOperationException) when (!IsHandleCreated)
+			{
+			}
+		}
+
+		private void RefreshWindowTitle()
+		{
+			if (_closingSpeech || IsDisposed || Disposing)
+			{
+				return;
+			}
+
+			string? status = (_currentEngine as ChatterboxSpeechEngine)?.TitleStatus;
+			if (string.IsNullOrEmpty(status))
+			{
+				Text = _playbackTitle;
+			}
+			else
+			{
+				Text = $"{_playbackTitle} - {status}";
+			}
+		}
+
+		private bool EnsurePiperInstalled(string key, string voice)
+		{
+			if (PiperInstallation.IsReady(key))
+			{
+				return true;
+			}
+
+			string files = PiperInstallation.FindEngine() == null ? "the Piper engine" : string.Empty;
+			if (PiperInstallation.FindModel(key) == null)
+			{
+				files = files.Length == 0 ? "the voice files" : files + " and the voice files";
+			}
+
+			TaskDialogButton download = new TaskDialogButton("&Download");
+			TaskDialogPage consent = new TaskDialogPage
+			{
+				Caption = "Piper Voice",
+				Heading = $"Set up {voice}?",
+				Text = $"Download {files} into the Piper folder beside TextNarrator.exe. The voice works offline after setup.",
+				Buttons = { download, TaskDialogButton.Cancel },
+				DefaultButton = TaskDialogButton.Cancel,
+				AllowCancel = true
+			};
+			if (TaskDialog.ShowDialog(this, consent) != download)
+			{
+				return false;
+			}
+
+			using ChatterboxSetupDialog setup = new ChatterboxSetupDialog("Piper Voice", (progress, token) => PiperInstallation.InstallAsync(key, progress, token));
+			if (setup.ShowDialog(this) == DialogResult.OK)
+			{
+				return true;
+			}
+
+			if (setup.SetupError != null)
+			{
+				MessageBox.Show(this, setup.SetupError.Message, "Piper Setup Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			}
+
+			return false;
+		}
+
+		private bool EnsureChatterboxInstalled()
+		{
+			if (_chatterboxInstallation.IsInstalled)
+			{
+				return true;
+			}
+
+			TaskDialogButton download = new TaskDialogButton("&Download");
+			TaskDialogPage consent = new TaskDialogPage
+			{
+				Caption = "Chatterbox Multilingual",
+				Heading = "Download Chatterbox Multilingual?",
+				Text = "The male and female voices share about 1.6 GB of ONNX model files. Setup saves them in Chatterbox beside TextNarrator.exe and requires 2 GB of free disk space. Language detection and narration run offline after setup. Setup removes older Chatterbox downloads once the new model is ready.",
+				Buttons = { download, TaskDialogButton.Cancel },
+				DefaultButton = TaskDialogButton.Cancel,
+				AllowCancel = true
+			};
+			if (TaskDialog.ShowDialog(this, consent) != download)
+			{
+				return false;
+			}
+
+			using ChatterboxSetupDialog setup = new ChatterboxSetupDialog(_chatterboxInstallation);
+			if (setup.ShowDialog(this) == DialogResult.OK)
+			{
+				return true;
+			}
+
+			if (setup.SetupError != null)
+			{
+				MessageBox.Show(this, setup.SetupError.Message, "Chatterbox Setup Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			}
+
+			return false;
+		}
+
+		private void RestoreVoiceSelection()
+		{
+			_restoringVoice = true;
+			try
+			{
+				comboVoices.SelectedIndex = _selectedVoice == null ? -1 : comboVoices.Items.IndexOf(_selectedVoice);
+			}
+			finally
+			{
+				_restoringVoice = false;
+			}
+		}
+
+		private async void RemoveChatterbox_Click(object? sender, EventArgs e)
+		{
+			if (MessageBox.Show(this, "Remove the downloaded Chatterbox models, voice files and any older installations?", "Remove Chatterbox Downloads", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+			{
+				return;
+			}
+
+			comboVoices.Enabled = false;
+			menuFile.Enabled = false;
+			UseWaitCursor = true;
+			try
+			{
+				if (_currentEngine is ChatterboxSpeechEngine)
+				{
+					_playbackController.Stop();
+					_currentEngine = _engineBeforeChatterbox ?? _winRtSpeechEngine;
+					_playbackController.SetSpeechEngine(_currentEngine);
+					_selectedVoice = _voiceBeforeChatterbox;
+					RestoreVoiceSelection();
+					SetPlaybackTitle("TextNarrator");
+				}
+
+				if (_chatterboxSpeechEngine != null)
+				{
+					await _chatterboxSpeechEngine.ReleaseAsync();
+				}
+
+				await Task.Run(_chatterboxInstallation.Remove);
+			}
+			catch (Exception ex)
+			{
+				if (!IsDisposed)
+				{
+					MessageBox.Show(this, ex.Message, "Chatterbox Removal Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				}
+			}
+			finally
+			{
+				if (!IsDisposed)
+				{
+					comboVoices.Enabled = true;
+					menuFile.Enabled = true;
+					UseWaitCursor = false;
+				}
+			}
+		}
+
+		private bool OfferCudaDownload()
+		{
+			TaskDialogButton download = new TaskDialogButton("&Download");
+			TaskDialogPage consent = new TaskDialogPage
+			{
+				Caption = "Chatterbox GPU Support",
+				Heading = "Download NVIDIA CUDA libraries?",
+				Text = "Chatterbox can use your NVIDIA GPU with a separate download of about 1.52 GB. Setup saves the libraries in Chatterbox beside TextNarrator.exe and needs 3 GB of free space. You can continue without this download.",
+				Buttons = { download, TaskDialogButton.Cancel },
+				DefaultButton = TaskDialogButton.Cancel,
+				AllowCancel = true
+			};
+			if (TaskDialog.ShowDialog(this, consent) != download)
+			{
+				return false;
+			}
+
+			using ChatterboxSetupDialog setup = new ChatterboxSetupDialog("Chatterbox GPU Support", _cudaInstallation.InstallAsync);
+			if (setup.ShowDialog(this) == DialogResult.OK)
+			{
+				return true;
+			}
+
+			if (setup.SetupError != null)
+			{
+				MessageBox.Show(this, setup.SetupError.Message, "Chatterbox GPU Setup Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+			}
+
+			return false;
+		}
+
+		private void DownloadChatterboxCuda_Click(object? sender, EventArgs e)
+		{
+			_offeredCuda = true;
+			if (OfferCudaDownload())
+			{
+				MessageBox.Show(this, "The NVIDIA libraries are saved in Chatterbox. Reopen TextNarrator to use them.", "Chatterbox GPU Support", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			}
+		}
+
+		private void MenuFile_DropDownOpening(object? sender, EventArgs e)
+		{
+			menuFileRemoveChatterbox.Enabled = comboVoices.Enabled && _chatterboxInstallation.HasFiles;
+			menuFileDownloadChatterboxCuda.Enabled = comboVoices.Enabled && !_cudaInstallation.IsInstalled && ChatterboxCudaInstallation.HasNvidiaDriver();
 		}
 
 		/// <summary>
@@ -379,12 +702,43 @@ namespace TextNarrator
 		}
 
 		/// <summary>
-		/// Form closing event - cleanup Piper resources.
+		/// Stops playback and releases the speech engines before closing.
 		/// </summary>
-		protected override void OnFormClosing(FormClosingEventArgs e)
+		protected override async void OnFormClosing(FormClosingEventArgs e)
 		{
-			// Dispose Piper engine if it was created.
+			if (_closingSpeech)
+			{
+				e.Cancel = true;
+				return;
+			}
+
+			if (_chatterboxSpeechEngine != null && e.CloseReason == CloseReason.UserClosing)
+			{
+				e.Cancel = true;
+				_closingSpeech = true;
+				Enabled = false;
+				ChatterboxSpeechEngine engine = _chatterboxSpeechEngine;
+				_chatterboxSpeechEngine = null;
+				try
+				{
+					_playbackController.Stop();
+					await Task.Run(engine.Dispose);
+				}
+				catch (Exception ex)
+				{
+					Debug.WriteLine(ex);
+				}
+				finally
+				{
+					_closingSpeech = false;
+					BeginInvoke(Close);
+				}
+
+				return;
+			}
+
 			_piperSpeechEngine?.Dispose();
+			_chatterboxSpeechEngine?.Dispose();
 			
 			base.OnFormClosing(e);
 		}

@@ -115,6 +115,10 @@ namespace TextNarrator
 
 			// Clear highlighting.
 			_highlightManager.ClearHighlight();
+			if (_currentEngine is ChatterboxSpeechEngine)
+			{
+				ExecuteOnUIThread(() => _updateTitle("TextNarrator"));
+			}
 		}
 
 		/// <summary>
@@ -125,7 +129,7 @@ namespace TextNarrator
 			Stop();
 			await Task.Delay(100); // Brief delay to ensure cleanup.
 
-			List<string> sentences = TextProcessor.SplitIntoSentences(text);
+			List<string> sentences = SplitForCurrentVoice(text);
 			if (sentences.Count > 0)
 			{
 				SentencePosition position = _highlightManager.FindAndHighlight(sentences[0], 0);
@@ -140,14 +144,14 @@ namespace TextNarrator
 			_state.Play();
 			_highlightManager.ClearHighlight();
 
-			List<string> sentences = TextProcessor.SplitIntoSentences(text);
-			await PlaySentencesAsync(sentences, 0);
+			List<string> sentences = SplitForCurrentVoice(text);
+			await PlaySentencesAsync(sentences, 0, text);
 		}
 
 		private async Task ResumeFromPauseAsync(string text)
 		{
 			int resumeIndex = _state.GetResumeIndex();
-			List<string> sentences = TextProcessor.SplitIntoSentences(text);
+			List<string> sentences = SplitForCurrentVoice(text);
 
 			if (resumeIndex >= 0 && resumeIndex < sentences.Count)
 			{
@@ -157,7 +161,7 @@ namespace TextNarrator
 
 				_highlightManager.HighlightSentence(_state.CurrentSentenceStartPosition, _state.CurrentSentenceLength);
 
-				await PlaySentencesAsync(sentences, resumeIndex);
+				await PlaySentencesAsync(sentences, resumeIndex, text);
 			}
 			else
 			{
@@ -166,12 +170,21 @@ namespace TextNarrator
 			}
 		}
 
-		private async Task PlaySentencesAsync(List<string> sentences, int startIndex)
+		private List<string> SplitForCurrentVoice(string text)
 		{
-			if (_currentEngine == null)
+			return _currentEngine is ChatterboxSpeechEngine ? TextProcessor.SplitForChatterbox(text) : TextProcessor.SplitIntoSentences(text);
+		}
+
+		private async Task PlaySentencesAsync(List<string> sentences, int startIndex, string document)
+		{
+			ISpeechEngine? engine = _currentEngine;
+			if (engine == null)
 			{
 				return;
 			}
+
+			ChatterboxSpeechEngine? chatterbox = engine as ChatterboxSpeechEngine;
+			chatterbox?.SetLanguageContext(document);
 
 			int sentenceCount = sentences.Count;
 			int searchStartIndex = CalculateSearchStartIndex(sentences, startIndex);
@@ -179,13 +192,58 @@ namespace TextNarrator
 			_cancellationTokenSource?.Cancel();
 			_cancellationTokenSource?.Dispose();
 			_cancellationTokenSource = new CancellationTokenSource();
+			CancellationToken runToken = _cancellationTokenSource.Token;
 
 			try
 			{
+				if (chatterbox != null)
+				{
+					void MarkSentence(int index)
+					{
+						if (runToken.IsCancellationRequested || _parentControl.IsDisposed || _currentEngine != chatterbox)
+						{
+							return;
+						}
+
+						_state.CurrentSentenceIndex = index;
+						string sentence = sentences[index];
+						SentencePosition position = _highlightManager.FindAndHighlight(sentence, searchStartIndex);
+						_state.UpdateCurrentSentence(sentence, position.StartPosition, position.Length);
+						searchStartIndex = position.NextSearchIndex;
+						UpdateTitle(index + 1, sentenceCount);
+					}
+
+					if (startIndex < sentenceCount)
+					{
+						MarkSentence(startIndex);
+					}
+
+					bool complete = await chatterbox.SpeakSentencesAsync(sentences, startIndex, index =>
+					{
+						if (index == startIndex || !_parentControl.IsHandleCreated || runToken.IsCancellationRequested)
+						{
+							return;
+						}
+
+						try
+						{
+							_parentControl.BeginInvoke(() => MarkSentence(index));
+						}
+						catch (InvalidOperationException) when (!_parentControl.IsHandleCreated)
+						{
+						}
+					}, runToken);
+					if (complete && !runToken.IsCancellationRequested && _currentEngine == chatterbox && _state.IsPlaying)
+					{
+						Stop();
+					}
+					return;
+				}
+
 				for (int i = startIndex; i < sentences.Count; i++)
 				{
 					// Check for pause/stop.
-					if (_state.IsStopped || _cancellationTokenSource.Token.IsCancellationRequested)
+					if (_state.IsStopped || runToken.IsCancellationRequested)
 					{
 						break;
 					}
@@ -194,13 +252,13 @@ namespace TextNarrator
 					while (_state.IsPaused)
 					{
 						await Task.Delay(RESPONSIVE_DELAY_MS);
-						if (_state.IsStopped || _cancellationTokenSource.Token.IsCancellationRequested)
+						if (_state.IsStopped || runToken.IsCancellationRequested)
 						{
 							break;
 						}
 					}
 
-					if (_state.IsStopped || _cancellationTokenSource.Token.IsCancellationRequested)
+					if (_state.IsStopped || runToken.IsCancellationRequested)
 					{
 						break;
 					}
@@ -213,7 +271,8 @@ namespace TextNarrator
 					UpdateTitle(i + 1, sentenceCount);
 
 					// Speak the sentence.
-					searchStartIndex = await SpeakSentenceAsync(processedSentence, originalSentence, searchStartIndex, _cancellationTokenSource.Token);
+					searchStartIndex = await SpeakSentenceAsync(engine, processedSentence, originalSentence, searchStartIndex, runToken);
+					runToken.ThrowIfCancellationRequested();
 
 					// Check if paused during speech.
 					if (_state.IsPaused)
@@ -231,7 +290,7 @@ namespace TextNarrator
 					// Delay between sentences.
 					if (SENTENCE_PAUSE_DELAY_MS > 0 && !_state.IsStopped && !_state.IsPaused)
 					{
-						await Task.Delay(SENTENCE_PAUSE_DELAY_MS, _cancellationTokenSource.Token);
+						await Task.Delay(SENTENCE_PAUSE_DELAY_MS, runToken);
 
 						if (_state.IsStopped || _state.IsPaused)
 						{
@@ -246,6 +305,16 @@ namespace TextNarrator
 			}
 			catch (Exception ex)
 			{
+				if (runToken.IsCancellationRequested)
+				{
+					return;
+				}
+
+				if (engine is ChatterboxSpeechEngine)
+				{
+					Stop();
+				}
+
 				ShowError($"Error during playback: {ex.Message}", "Playback Error");
 			}
 			finally
@@ -257,13 +326,8 @@ namespace TextNarrator
 			}
 		}
 
-		private async Task<int> SpeakSentenceAsync(string processedSentence, string originalSentence, int searchStartIndex, CancellationToken cancellationToken)
+		private async Task<int> SpeakSentenceAsync(ISpeechEngine engine, string processedSentence, string originalSentence, int searchStartIndex, CancellationToken cancellationToken)
 		{
-			if (_currentEngine == null)
-			{
-				return searchStartIndex;
-			}
-
 			// Find and highlight the sentence.
 			SentencePosition position = _highlightManager.FindAndHighlight(originalSentence, searchStartIndex);
 			_state.UpdateCurrentSentence(originalSentence, position.StartPosition, position.Length);
@@ -271,9 +335,9 @@ namespace TextNarrator
 			// Speak the sentence.
 			try
 			{
-				await _currentEngine.SpeakAsync(processedSentence, cancellationToken);
+				await engine.SpeakAsync(processedSentence, cancellationToken);
 			}
-			catch (Exception ex)
+			catch (Exception ex) when (engine is not ChatterboxSpeechEngine)
 			{
 				Debug.WriteLine($"Error during speech synthesis: {ex.Message}");
 			}

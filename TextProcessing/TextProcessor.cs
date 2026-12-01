@@ -80,6 +80,16 @@ namespace TextNarrator
 		/// </summary>
 		public static List<string> SplitIntoSentences(string text)
 		{
+			return SplitIntoSentences(text, true);
+		}
+
+		internal static List<string> SplitForChatterbox(string text)
+		{
+			return SplitIntoSentences(text, false);
+		}
+
+		private static List<string> SplitIntoSentences(string text, bool splitInlinePunctuation)
+		{
 			List<string> sentences = new List<string>();
 
 			if (string.IsNullOrEmpty(text))
@@ -107,7 +117,7 @@ namespace TextNarrator
 					}
 					else
 					{
-						sentences.AddRange(SplitParagraphIntoSentences(trimmedParagraph));
+						sentences.AddRange(SplitParagraphIntoSentences(trimmedParagraph, splitInlinePunctuation));
 					}
 				}
 
@@ -159,10 +169,10 @@ namespace TextNarrator
 
 		private static bool IsTitle(string text)
 		{
-			return text.StartsWith("#") || (text.Length < MAX_TITLE_LENGTH && !text.EndsWith(".") && !text.EndsWith("!") && !text.EndsWith("?"));
+			return text.StartsWith("#") || (text.Length < MAX_TITLE_LENGTH && !text.EndsWith(".") && !text.EndsWith("!") && !text.EndsWith("?") && text.AsSpan().IndexOfAny("。！？؟।．;") < 0);
 		}
 
-		private static List<string> SplitParagraphIntoSentences(string paragraph)
+		private static List<string> SplitParagraphIntoSentences(string paragraph, bool splitInlinePunctuation)
 		{
 			List<string> sentences = new List<string>();
 
@@ -176,15 +186,17 @@ namespace TextNarrator
 			string combinedLookbehinds = string.Join("", lookbehindPatterns);
 			// Handle abbreviations first, then include ellipsis and other delimiters.
 			// Apply the lookbehinds to each part of the pattern to prevent splitting at abbreviations.
-			string pattern =
-				// Handle periods not in abbreviations or ellipsis.
-				combinedLookbehinds + @"\.(?!\.|\s*[a-z])(?=\s*[A-Z0-9]|\s)" + "|" +
-				// Handle ellipsis as a separate case.
-				@"(?:\.\.\.|…)" + "|" +
-				// Handle other punctuation.
-				@"[!?]+" + "|" +
-				// Handle spaced hyphens/em dashes without capital letter requirement.
-				@"(\s-\s|\s—\s)";
+			const string PERIOD = @"\.(?!\.|\s*\p{Ll})(?=\s*[\p{Lu}\p{Lt}\p{Lo}0-9]|\s)";
+			const string TERMINATOR = @"[!?。！？؟।．;]+";
+			string pattern;
+			if (splitInlinePunctuation)
+			{
+				pattern = combinedLookbehinds + PERIOD + @"|(?:\.\.\.|…)|" + TERMINATOR + @"|(\s-\s|\s—\s)";
+			}
+			else
+			{
+				pattern = combinedLookbehinds + @"(?<!\.)" + PERIOD + "|" + TERMINATOR;
+			}
 
 			try
 			{
@@ -194,9 +206,13 @@ namespace TextNarrator
 				{
 					sentences.AddRange(ProcessRegexParts(parts, paragraph));
 				}
-				else
+				else if (splitInlinePunctuation)
 				{
 					sentences.AddRange(FallbackSplit(paragraph));
+				}
+				else
+				{
+					sentences.Add(paragraph);
 				}
 			}
 			catch (Exception ex)
@@ -211,6 +227,7 @@ namespace TextNarrator
 		private static List<string> ProcessRegexParts(string[] parts, string originalParagraph)
 		{
 			List<string> sentences = new List<string>();
+			int searchStart = 0;
 
 			for (int i = 0; i < parts.Length; i++)
 			{
@@ -221,19 +238,23 @@ namespace TextNarrator
 				}
 
 				// Find punctuation that was removed by split.
-				int partStartInOriginal = originalParagraph.IndexOf(part.Trim(), StringComparison.Ordinal);
+				int partStartInOriginal = originalParagraph.IndexOf(part, searchStart, StringComparison.Ordinal);
 				if (partStartInOriginal >= 0)
 				{
-					int partEndInOriginal = partStartInOriginal + part.Trim().Length;
+					int partEndInOriginal = partStartInOriginal + part.Length;
+					searchStart = partEndInOriginal;
 					bool isValidPunctuation = false;
 					
 					// Check for standard punctuation.
 					if (partEndInOriginal < originalParagraph.Length && ".!?".Contains(originalParagraph[partEndInOriginal]))
 					{
 						isValidPunctuation = true;
-						part = part.Trim() + originalParagraph[partEndInOriginal];
 					}
 					// Check for spaced hyphens and em dashes.
+					else if (partEndInOriginal < originalParagraph.Length && "。！？؟।．;".Contains(originalParagraph[partEndInOriginal]))
+					{
+						part += originalParagraph[partEndInOriginal];
+					}
 					else if (partEndInOriginal + 2 < originalParagraph.Length)
 					{
 						char currentChar = originalParagraph[partEndInOriginal];
@@ -270,11 +291,11 @@ namespace TextNarrator
 			// Apply same pattern logic as the main regex for consistency.
 			string pattern =
 				// Handle periods not in abbreviations or ellipsis.
-				@"(?<![A-Z][a-z]\.)\.(?!\.|\s*[a-z])(?=\s*[A-Z0-9]|\s)" + "|" +
+				@"(?<![A-Z][a-z]\.)\.(?!\.|\s*\p{Ll})(?=\s*[\p{Lu}\p{Lt}\p{Lo}0-9]|\s)" + "|" +
 				// Handle ellipsis as a separate case.
 				@"(?:\.\.\.|…)" + "|" +
 				// Handle other punctuation.
-				@"[!?]+" + "|" +
+				@"[!?。！？؟।．;]+" + "|" +
 				// Handle spaced hyphens/em dashes without capital letter requirement.
 				@"(\s-\s|\s—\s)";
 			string[] simpleParts = Regex.Split(paragraph, pattern);

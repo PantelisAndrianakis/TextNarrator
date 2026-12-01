@@ -1,31 +1,15 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Speech.Synthesis;
-using System.Text.Json;
 
 namespace TextNarrator
 {
 	/// <summary>
-	/// Manages available voices - shows Piper voices only if downloaded or internet available.
+	/// Lists installed voices and the Piper voices available for optional setup.
 	/// </summary>
 	public class VoiceManager
 	{
 		private readonly Dictionary<string, VoiceInfo> _voiceMap;
-		private static readonly HttpClient _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-
-		// Popular Piper models available for download.
-		private readonly string[] _availablePiperModels = new[]
-		{
-			"en_GB-alan-medium",
-			"en_GB-semaine-medium", 
-			"en_US-amy-medium",
-			"en_US-joe-medium",
-			"en_US-kusal-medium",
-			"en_US-libritts-high",
-			"en_US-ljspeech-high",
-			"en_US-ryan-high"
-		};
-
 		public VoiceManager()
 		{
 			_voiceMap = new Dictionary<string, VoiceInfo>();
@@ -34,14 +18,14 @@ namespace TextNarrator
 		/// <summary>
 		/// Gets all available voices (always shows default Piper voices for download).
 		/// </summary>
-		public async Task<List<VoiceInfo>> GetAvailableVoicesAsync()
+		public Task<List<VoiceInfo>> GetAvailableVoicesAsync()
 		{
 			List<VoiceInfo> voices = new List<VoiceInfo>();
 
 			try
 			{
 				// Add Piper voices (always shows defaults, even if not downloaded).
-				await AddPiperVoicesAsync(voices);
+				AddPiperVoices(voices);
 
 				// Add Windows Modern voices.
 				IEnumerable<VoiceInfo> winRtVoices = Windows.Media.SpeechSynthesis.SpeechSynthesizer.AllVoices
@@ -74,6 +58,17 @@ namespace TextNarrator
 					}
 				}
 
+				voices.Add(new VoiceInfo
+				{
+					DisplayName = ChatterboxInstallation.MALE_VOICE_NAME,
+					EngineType = SpeechEngineType.Chatterbox
+				});
+				voices.Add(new VoiceInfo
+				{
+					DisplayName = ChatterboxInstallation.FEMALE_VOICE_NAME,
+					EngineType = SpeechEngineType.Chatterbox
+				});
+
 				// Build lookup map.
 				_voiceMap.Clear();
 				foreach (VoiceInfo voice in voices)
@@ -81,7 +76,7 @@ namespace TextNarrator
 					_voiceMap[voice.DisplayName] = voice;
 				}
 
-				return voices;
+				return Task.FromResult(voices);
 			}
 			catch (Exception ex)
 			{
@@ -90,120 +85,47 @@ namespace TextNarrator
 			}
 		}
 
-		/// <summary>
-		/// Checks if internet is available by attempting to connect to AWS checkip service.
-		/// </summary>
-		private async Task<bool> IsInternetAvailableAsync()
+		private void AddPiperVoices(List<VoiceInfo> voices)
 		{
-			try
+			HashSet<string> keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (string directory in PiperInstallation.ModelDirectories)
 			{
-				using (HttpResponseMessage response = await _httpClient.GetAsync("http://checkip.amazonaws.com"))
+				if (!Directory.Exists(directory))
 				{
-					return response.IsSuccessStatusCode;
+					continue;
 				}
-			}
-			catch (Exception ex)
-			{
-				Debug.WriteLine($"Internet check failed: {ex.Message}");
-				return false;
-			}
-		}
 
-		/// <summary>
-		/// Adds Piper voices - only if models exist locally OR internet is available for download.
-		/// </summary>
-		private async Task AddPiperVoicesAsync(List<VoiceInfo> voices)
-		{
-			try
-			{
-				string modelsDir = Path.Combine(Directory.GetCurrentDirectory(), "models");
-				bool hasPiperExe = File.Exists(Path.Combine(Directory.GetCurrentDirectory(), "piper.exe"));
-				
-				// Always show existing models in the models folder.
-				if (Directory.Exists(modelsDir))
+				foreach (string file in Directory.EnumerateFiles(directory, "*.onnx"))
 				{
-					string[] modelFiles = Directory.GetFiles(modelsDir, "*.onnx");
-					
-					if (modelFiles.Length > 0)
+					string key = Path.GetFileNameWithoutExtension(file);
+					if (PiperInstallation.FindModel(key) != null && keys.Add(key))
 					{
-						Debug.WriteLine($"Found {modelFiles.Length} downloaded Piper voice(s)");
-						
-						foreach (string modelFile in modelFiles)
-						{
-							string fileName = Path.GetFileNameWithoutExtension(modelFile);
-							
-							// Add to voices list with proper formatting.
-							string friendlyName = FormatPiperVoiceName(fileName);
-							
-							voices.Add(new VoiceInfo
-							{
-								DisplayName = friendlyName,
-								EngineType = SpeechEngineType.Piper,
-								PiperModelKey = fileName
-							});
-						}
-					}
-				}
-				
-				// Determine if we should show additional models for download.
-				bool shouldShowDownloadableModels = hasPiperExe;
-				
-				if (!shouldShowDownloadableModels)
-				{
-					bool internetAvailable = await IsInternetAvailableAsync();
-					shouldShowDownloadableModels = internetAvailable;
-				}
-				
-				// Add downloadable models from the predefined list.
-				if (shouldShowDownloadableModels)
-				{
-					// Track keys we already added from folder scan.
-					HashSet<string> existingModelKeys = new HashSet<string>(voices.Where(v => v.EngineType == SpeechEngineType.Piper).Select(v => v.PiperModelKey!));
-					
-					foreach (string modelKey in _availablePiperModels)
-					{
-						// Skip if already added from folder scan.
-						if (existingModelKeys.Contains(modelKey))
-						{
-							continue;
-						}
-						
-						string friendlyName = FormatPiperVoiceName(modelKey);
-						
-						voices.Add(new VoiceInfo
-						{
-							DisplayName = friendlyName,
-							EngineType = SpeechEngineType.Piper,
-							PiperModelKey = modelKey
-						});
+						voices.Add(new VoiceInfo { DisplayName = FormatPiperVoiceName(key), EngineType = SpeechEngineType.Piper, PiperModelKey = key });
 					}
 				}
 			}
-			catch (Exception ex)
+
+			foreach ((string key, string _, long _, string _, long _, string _) in PiperInstallation.DownloadableVoices)
 			{
-				Debug.WriteLine($"Error adding Piper voices: {ex.Message}");
+				if (keys.Add(key))
+				{
+					voices.Add(new VoiceInfo { DisplayName = FormatPiperVoiceName(key), EngineType = SpeechEngineType.Piper, PiperModelKey = key });
+				}
 			}
 		}
 
-		/// <summary>
-		/// Gets list of Piper models available for download (but not yet downloaded).
-		/// </summary>
 		public List<string> GetAvailableModelsForDownload()
 		{
-			string modelsDir = Path.Combine(Directory.GetCurrentDirectory(), "models");
-			var availableForDownload = new List<string>();
-
-			foreach (string modelKey in _availablePiperModels)
+			List<string> names = new List<string>();
+			foreach ((string key, string _, long _, string _, long _, string _) in PiperInstallation.DownloadableVoices)
 			{
-				string modelPath = Path.Combine(modelsDir, $"{modelKey}.onnx");
-				
-				if (!File.Exists(modelPath))
+				if (PiperInstallation.FindModel(key) == null)
 				{
-					availableForDownload.Add(FormatPiperVoiceName(modelKey));
+					names.Add(FormatPiperVoiceName(key));
 				}
 			}
 
-			return availableForDownload;
+			return names;
 		}
 
 		/// <summary>
@@ -213,7 +135,7 @@ namespace TextNarrator
 		{
 			string[] parts = modelKey.Split('-');
 
-			if (parts.Length < 2)
+			if (parts.Length < 2 || parts[1].Length == 0 || (parts.Length > 2 && parts[2].Length == 0))
 			{
 				return $"Piper: {modelKey}";
 			}
@@ -239,11 +161,12 @@ namespace TextNarrator
 		{
 			foreach (string preferred in preferredNames)
 			{
-				string? voice = _voiceMap.Keys.FirstOrDefault(k => k.Contains(preferred, StringComparison.OrdinalIgnoreCase));
-
-				if (voice != null)
+				foreach (VoiceInfo voice in _voiceMap.Values)
 				{
-					return voice;
+					if (voice.DisplayName.Contains(preferred, StringComparison.OrdinalIgnoreCase) && (voice.PiperModelKey == null || PiperInstallation.IsReady(voice.PiperModelKey)))
+					{
+						return voice.DisplayName;
+					}
 				}
 			}
 
@@ -263,7 +186,8 @@ namespace TextNarrator
 	{
 		SystemSpeech,
 		WinRT,
-		Piper
+		Piper,
+		Chatterbox
 	}
 	
 	/// <summary>

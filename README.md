@@ -10,10 +10,11 @@ TextNarrator is a Windows desktop application that converts text to speech, read
 
 ## Features
 
-- **Triple Speech Engine Support**: 
+- **Speech engines**:
   - **Piper TTS**: High-quality neural voices with natural-sounding speech (auto-downloads on first use)
   - **Windows Modern TTS**: Windows.Media.SpeechSynthesis for optimal voice quality
   - **Windows Legacy TTS**: System.Speech.Synthesis for compatibility
+  - **Chatterbox Multilingual**: Optional male and female voices with offline language detection
 - **Multiple Voice Options**: Choose from all available system voices plus downloadable Piper voices
 - **Sentence-by-Sentence Reading**: Reads one sentence at a time with smart buffering for seamless playback
 - **Real-time Highlighting**: Automatically highlights the current sentence being read for easy visual tracking
@@ -25,7 +26,7 @@ TextNarrator is a Windows desktop application that converts text to speech, read
   - Removes markdown formatting (hashtags, etc.) for cleaner narration
 - **Improved Pronunciation**: Automatically expands common abbreviations for better speech quality
 - **Offline Support**: After initial download, Piper voices work completely offline
-- **Auto-Download**: Automatically downloads Piper TTS engine and voice models when internet is available
+- **Auto-Download**: Offers optional Piper engine and voice downloads with progress and cancellation
 
 ## System Requirements
 
@@ -55,9 +56,25 @@ TextNarrator is a Windows desktop application that converts text to speech, read
    - **Restart**: Return to the beginning of the text
 5. The current sentence being read will be highlighted in yellow
 
+## Optional Chatterbox Multilingual voices
+
+Select **Chatterbox Multilingual (Male)** or **Chatterbox Multilingual (Female)** from the voice dropdown. Both voices share an optional 1.6 GB model download. TextNarrator runs Chatterbox Multilingual V3 through C# and ONNX Runtime. Setup requires x64 Windows, an internet connection and 2 GB of free disk space. ONNX Runtime uses the [Microsoft Visual C++ x64 Redistributable](https://onnxruntime.ai/docs/install/#requirements).
+
+Selecting either installed voice starts loading the shared model in the background. The window title shows loading and the active device alongside sentence progress. On a PC with an NVIDIA driver, TextNarrator can download about 1.52 GB of NVIDIA CUDA 12 and cuDNN 9 libraries after you approve. You can also start the optional download from **File > Download Chatterbox GPU Support…**. The libraries live in `Chatterbox/Cuda/bin`. CUDA setup needs 3 GB of free space and the app falls back to CPU when CUDA is unavailable.
+
+To use an existing CUDA runtime folder, set `TEXTNARRATOR_CUDA_BIN` or put its absolute path in `Chatterbox/chatterbox-cuda-path.txt`. To remove the downloaded NVIDIA libraries, close TextNarrator and remove the `Chatterbox/Cuda` folder.
+
+Model and voice files live in `Chatterbox/MultilingualV3/models` beside `TextNarrator.exe`. The setup window shows progress and lets you cancel. Chatterbox detects the language of each sentence offline. For ambiguous text it uses the document's language, with English as the final fallback.
+
+To reclaim the disk space, select **File**, then **Remove Chatterbox Models…**. A successful ONNX setup removes older Chatterbox downloads when their files are free. The same command can remove leftover earlier installations.
+
+This build uses the community [Chatterbox Multilingual V3 ONNX export](https://huggingface.co/Masterx/chatterbox-multilingual-v3-ONNX/tree/19b94afe41de738624b2f3afc75b4cd56221fbeb) and the [KitsuMate text dictionaries](https://huggingface.co/KitsuMate/chatterbox-multilingual-v3-onnx/tree/3f44461db006cc1ffb553cda02d6f6841125288a). The export produces raw vocoder audio. The previous PyTorch backend applied PerTh watermarking.
+
+The two reference voices use the Carnegie Mellon University CMU ARCTIC BDL and SLT recordings. The reference clips join three prompts and resample them to 24 kHz. The installer includes the CMU ARCTIC license with the downloaded assets. [Reference clips and license](https://huggingface.co/datasets/miragea/voice-cloning-reference-clips/tree/8f5c11aa41eed6dd4e54368386c351deab3847c6)
+
 ## Abbreviation Handling
 
-TextNarrator automatically improves pronunciation by expanding common abbreviations, including:
+TextNarrator expands common abbreviations for Piper and Windows voices. Chatterbox Multilingual receives the original words. The expansion list includes:
 
 - **Titles**: Dr., Mr., Mrs., Ms., Prof., etc.
 - **Common Abbreviations**: etc., vs., e.g., i.e., a.m., p.m., etc.
@@ -81,20 +98,9 @@ Piper is an offline neural TTS system that runs entirely on your computer, offer
 
 ### First-Time Setup
 
-**Automatic Download (Recommended)**:
-1. Select a Piper voice from the dropdown (e.g., "Piper: Amy (en-US, Medium)")
-2. The app will automatically download:
-   - Piper TTS engine (~40MB, one-time download)
-   - Selected voice model (~20MB per voice)
-3. Downloads happen in the background with progress shown in the title bar
-4. **After initial download, Piper works completely offline!**
+Select a Piper voice from the dropdown. If the engine or voice files are missing, TextNarrator asks before downloading them. The setup window shows progress and offers a Cancel button. Declining or cancelling keeps the previous voice selected. Installed Piper voices work offline.
 
-**Manual Installation**:
-If you prefer to download manually or have no internet:
-1. Download `piper_windows_amd64.zip` from [Piper Releases](https://github.com/rhasspy/piper/releases/tag/2023.11.14-2)
-2. Extract contents to `TextNarrator/piper/` folder
-3. Download voice models from [rhasspy's sample page](https://rhasspy.github.io/piper-samples/) or directly from [HuggingFace](https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0)
-4. Place `.onnx` and `.onnx.json` files in `TextNarrator/models/` folder
+For manual setup, extract the Windows x64 Piper release into `Piper/` beside `TextNarrator.exe` and put each voice's `.onnx` and `.onnx.json` files in `Piper/models/`. TextNarrator also reads complete voice pairs from the older `models/` folder beside the executable. [Piper release](https://github.com/rhasspy/piper/releases/tag/2023.11.14-2) [Piper voice files](https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0)
 
 ### Available Piper Voices
 
@@ -149,7 +155,7 @@ If you want to build TextNarrator from source:
   - **System.Speech**: Legacy Windows TTS API
 - Audio playback via NAudio for Piper voices
 - Published as a single-file application for easy distribution
-- Auto-downloads required components when internet is available
+- Downloads missing components after approval
 
 ## License
 

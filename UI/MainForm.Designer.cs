@@ -76,6 +76,8 @@ namespace TextNarrator
 			menuStrip = new MenuStrip();
 			menuFile = new ToolStripMenuItem();
 			menuFileOpen = new ToolStripMenuItem();
+			menuFileDownloadChatterboxCuda = new ToolStripMenuItem();
+			menuFileRemoveChatterbox = new ToolStripMenuItem();
 			menuFileExit = new ToolStripMenuItem();
 			panelControls.SuspendLayout();
 			menuStrip.SuspendLayout();
@@ -155,11 +157,12 @@ namespace TextNarrator
 			// comboVoices
 			// 
 			comboVoices.DropDownStyle = ComboBoxStyle.DropDownList;
+			comboVoices.DropDownWidth = 265;
 			comboVoices.Font = new Font("Georgia", 9.75F, FontStyle.Regular, GraphicsUnit.Point, 0);
 			comboVoices.FormattingEnabled = true;
 			comboVoices.Location = new Point(49, 14);
 			comboVoices.Name = "comboVoices";
-			comboVoices.Size = new Size(221, 24);
+			comboVoices.Size = new Size(232, 24);
 			comboVoices.TabIndex = 1;
 			comboVoices.SelectedIndexChanged += ComboVoices_SelectedIndexChanged;
 			// 
@@ -183,7 +186,8 @@ namespace TextNarrator
 			// 
 			// menuFile
 			// 
-			menuFile.DropDownItems.AddRange(new ToolStripItem[] { menuFileOpen, menuFileExit });
+			menuFile.DropDownItems.AddRange(new ToolStripItem[] { menuFileOpen, menuFileDownloadChatterboxCuda, menuFileRemoveChatterbox, menuFileExit });
+			menuFile.DropDownOpening += MenuFile_DropDownOpening;
 			menuFile.Name = "menuFile";
 			menuFile.Size = new Size(37, 20);
 			menuFile.Text = "&File";
@@ -195,6 +199,13 @@ namespace TextNarrator
 			menuFileOpen.Size = new Size(146, 22);
 			menuFileOpen.Text = "&Open...";
 			menuFileOpen.Click += menuFileOpen_Click;
+			menuFileDownloadChatterboxCuda.Name = "menuFileDownloadChatterboxCuda";
+			menuFileDownloadChatterboxCuda.Text = "Download Chatterbox GPU Support…";
+			menuFileDownloadChatterboxCuda.Click += DownloadChatterboxCuda_Click;
+			menuFileRemoveChatterbox.Name = "menuFileRemoveChatterbox";
+			menuFileRemoveChatterbox.Text = "Remove Chatterbox Models…";
+			menuFileRemoveChatterbox.Enabled = false;
+			menuFileRemoveChatterbox.Click += RemoveChatterbox_Click;
 			// 
 			// menuFileExit
 			// 
@@ -237,6 +248,8 @@ namespace TextNarrator
 		private System.Windows.Forms.MenuStrip menuStrip;
 		private System.Windows.Forms.ToolStripMenuItem menuFile;
 		private System.Windows.Forms.ToolStripMenuItem menuFileOpen;
+		private System.Windows.Forms.ToolStripMenuItem menuFileDownloadChatterboxCuda;
+		private System.Windows.Forms.ToolStripMenuItem menuFileRemoveChatterbox;
 		private System.Windows.Forms.ToolStripMenuItem menuFileExit;
 	}
 }

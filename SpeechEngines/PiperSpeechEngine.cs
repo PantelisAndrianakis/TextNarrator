@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Text;
-using System.Text.RegularExpressions;
+using System.Text.Json;
 using NAudio.Wave;
 
 namespace TextNarrator
@@ -27,49 +27,10 @@ namespace TextNarrator
 		public event EventHandler<int>? SentenceChanged;
 		public event EventHandler? PlaybackCompleted;
 
-		public async Task InitializeAsync(string? modelKey = null)
+		public Task InitializeAsync(string? modelKey = null)
 		{
-			try
-			{
-				modelKey ??= "en_GB-alan-medium";
-				_currentVoiceName = modelKey;
-
-				string cwd = Directory.GetCurrentDirectory();
-				string piperDir = Path.Combine(cwd, "piper");
-				_piperExePath = Path.Combine(piperDir, "piper.exe");
-
-				// Download piper.exe if needed.
-				if (!File.Exists(_piperExePath))
-				{
-					OnStatusChanged("Downloading piper.exe...");
-					await DownloadPiperAsync(piperDir);
-				}
-
-				// Download model if needed.
-				string modelsDir = Path.Combine(cwd, "models");
-				_modelPath = await DownloadModelIfNeededAsync(modelKey, modelsDir);
-
-				// Read sample rate.
-				string configPath = _modelPath + ".json";
-				if (File.Exists(configPath))
-				{
-					string json = await File.ReadAllTextAsync(configPath);
-					Match match = Regex.Match(json, @"""sample_rate"":\s*(\d+)");
-					if (match.Success)
-					{
-						_sampleRate = int.Parse(match.Groups[1].Value);
-					}
-				}
-
-				OnStatusChanged("Ready");
-				Debug.WriteLine($"Piper initialized: {_currentVoiceName} @ {_sampleRate}Hz");
-			}
-			catch (Exception ex)
-			{
-				OnStatusChanged($"Error: {ex.Message}");
-				Debug.WriteLine($"Error initializing Piper: {ex.Message}");
-				throw;
-			}
+			SelectVoice(modelKey ?? "en_GB-alan-medium");
+			return Task.CompletedTask;
 		}
 
 		private void OnStatusChanged(string status)
@@ -87,147 +48,22 @@ namespace TextNarrator
 			PlaybackCompleted?.Invoke(this, EventArgs.Empty);
 		}
 
-		private async Task DownloadPiperAsync(string piperDir)
-		{
-			Directory.CreateDirectory(piperDir);
-
-			string piperExe = Path.Combine(piperDir, "piper.exe");
-			string espeakData = Path.Combine(piperDir, "espeak-ng-data");
-
-			if (File.Exists(piperExe) && Directory.Exists(espeakData))
-			{
-				Debug.WriteLine("Piper already installed");
-				return;
-			}
-
-			// Just attempt download without internet pre-check.
-			string downloadUrl = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
-			string zipPath = Path.Combine(piperDir, "piper.zip");
-
-			try
-			{
-				OnStatusChanged("Downloading piper.exe (40MB)...");
-				Debug.WriteLine("Downloading piper.exe (~40MB)...");
-
-				using var client = new HttpClient();
-				client.Timeout = TimeSpan.FromMinutes(5);
-
-				HttpResponseMessage response = await client.GetAsync(downloadUrl);
-				response.EnsureSuccessStatusCode();
-
-				await using (FileStream fileStream = File.Create(zipPath))
-				{
-					await response.Content.CopyToAsync(fileStream);
-					await fileStream.FlushAsync();
-				}
-
-				OnStatusChanged("Extracting piper.exe...");
-				Debug.WriteLine("Extracting...");
-
-				string tempDir = Path.Combine(Path.GetTempPath(), "piper_extract_" + Guid.NewGuid().ToString("N"));
-				Directory.CreateDirectory(tempDir);
-
-				System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, tempDir);
-
-				string[] subDirs = Directory.GetDirectories(tempDir);
-				string sourceDir = subDirs.Length > 0 ? subDirs[0] : tempDir;
-
-				CopyDirectory(sourceDir, piperDir);
-
-				try
-				{
-					Directory.Delete(tempDir, recursive: true);
-					File.Delete(zipPath);
-				}
-				catch
-				{
-					// Cleanup failure is non-critical.
-				}
-
-				OnStatusChanged("Piper installed");
-				Debug.WriteLine("Piper installed successfully");
-			}
-			catch (Exception ex)
-			{
-				OnStatusChanged($"Error downloading piper: {ex.Message}");
-				throw new Exception($"Failed to install piper: {ex.Message}", ex);
-			}
-		}
-
-		private void CopyDirectory(string sourceDir, string destDir)
-		{
-			Directory.CreateDirectory(destDir);
-
-			foreach (string file in Directory.GetFiles(sourceDir))
-			{
-				string destFile = Path.Combine(destDir, Path.GetFileName(file));
-				File.Copy(file, destFile, overwrite: true);
-			}
-
-			foreach (string dir in Directory.GetDirectories(sourceDir))
-			{
-				string destSubDir = Path.Combine(destDir, Path.GetFileName(dir));
-				CopyDirectory(dir, destSubDir);
-			}
-		}
-
-		private async Task<string> DownloadModelIfNeededAsync(string modelKey, string modelsDir)
-		{
-			Directory.CreateDirectory(modelsDir);
-
-			string modelPath = Path.Combine(modelsDir, $"{modelKey}.onnx");
-			string configPath = modelPath + ".json";
-
-			if (File.Exists(modelPath) && File.Exists(configPath))
-			{
-				return modelPath;
-			}
-
-			// Just attempt download without internet pre-check.
-			OnStatusChanged($"Downloading voice model: {modelKey}");
-
-			string[] parts = modelKey.Split('-');
-			if (parts.Length < 2)
-			{
-				throw new ArgumentException("Invalid model key");
-			}
-
-			string locale = parts[0];
-			string voice = parts[1];
-			string quality = parts.Length > 2 ? parts[2] : "medium";
-			string language = locale.Split('_')[0];
-
-			string baseUrl = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0";
-			string modelUrl = $"{baseUrl}/{language}/{locale}/{voice}/{quality}/{modelKey}.onnx";
-			string configUrl = $"{baseUrl}/{language}/{locale}/{voice}/{quality}/{modelKey}.onnx.json";
-
-			try
-			{
-				Debug.WriteLine($"Downloading model: {modelKey}");
-				using var client = new HttpClient();
-				client.Timeout = TimeSpan.FromMinutes(10);
-
-				byte[] modelData = await client.GetByteArrayAsync(modelUrl);
-				await File.WriteAllBytesAsync(modelPath, modelData);
-
-				byte[] configData = await client.GetByteArrayAsync(configUrl);
-				await File.WriteAllBytesAsync(configPath, configData);
-
-				OnStatusChanged("Voice model downloaded");
-				Debug.WriteLine($"Model downloaded: {modelKey}");
-			}
-			catch (Exception ex)
-			{
-				OnStatusChanged($"Error downloading model: {ex.Message}");
-				throw new Exception($"Failed to download model: {ex.Message}", ex);
-			}
-
-			return modelPath;
-		}
-
 		public void SelectVoice(string voiceName)
 		{
-			_ = Task.Run(async () => await InitializeAsync(voiceName));
+			string engine = PiperInstallation.FindEngine() ?? throw new InvalidOperationException("The Piper engine requires setup.");
+			string model = PiperInstallation.FindModel(voiceName) ?? throw new InvalidOperationException("The selected Piper voice requires setup.");
+			using JsonDocument settings = JsonDocument.Parse(File.ReadAllText(model + ".json"));
+			int sampleRate = 22050;
+			if (settings.RootElement.TryGetProperty("audio", out JsonElement audio) && audio.TryGetProperty("sample_rate", out JsonElement rate) && rate.TryGetInt32(out int configuredRate) && configuredRate > 0)
+			{
+				sampleRate = configuredRate;
+			}
+
+			_piperExePath = engine;
+			_modelPath = model;
+			_sampleRate = sampleRate;
+			_currentVoiceName = voiceName;
+			OnStatusChanged("Ready");
 		}
 
 		private async Task<byte[]?> GenerateSentenceAudioAsync(string sentence, CancellationToken cancellationToken)
@@ -237,6 +73,7 @@ namespace TextNarrator
 				var startInfo = new ProcessStartInfo
 				{
 					FileName = _piperExePath,
+					WorkingDirectory = Path.GetDirectoryName(_piperExePath)!,
 					Arguments = $"--model \"{_modelPath}\" --output-raw --quiet",
 					UseShellExecute = false,
 					RedirectStandardInput = true,
